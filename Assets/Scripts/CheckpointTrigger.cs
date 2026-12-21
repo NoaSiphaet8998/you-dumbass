@@ -3,7 +3,7 @@ using UnityEngine;
 [RequireComponent(typeof(Collider2D))]
 public class CheckpointTrigger : MonoBehaviour
 {
-    [SerializeField] private string checkpointName = "Checkpoint 1";
+    [SerializeField] private int checkpointIndex = 1;
     [SerializeField] private float sectionTargetTime = 25f;
     [SerializeField] private bool triggerOnce = true;
 
@@ -19,16 +19,17 @@ public class CheckpointTrigger : MonoBehaviour
         if (triggerOnce && hasTriggered) return;
         if (!other.CompareTag("Player")) return;
 
-        PerformanceScoreCalculator calculator = other.GetComponent<PerformanceScoreCalculator>();
-        if (calculator == null)
+        GameManager gameManager = other.GetComponent<GameManager>();
+        if (gameManager == null)
         {
-            calculator = other.GetComponentInParent<PerformanceScoreCalculator>();
+            gameManager = other.GetComponentInParent<GameManager>();
         }
 
-        if (calculator != null)
+        if (gameManager != null)
         {
             hasTriggered = true;
-            calculator.EvaluateAtCheckpoint(checkpointName, sectionTargetTime);
+            gameManager.ReachCheckpoint(checkpointIndex);
         }
+
     }
 }
