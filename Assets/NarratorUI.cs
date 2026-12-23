@@ -13,6 +13,11 @@ public class NarratorUI : MonoBehaviour
     [SerializeField] private bool useTypewriter = true;
     [SerializeField] private float typingSpeed = 0.03f;
 
+    [Header("Auto Fade Settings")]
+    [SerializeField] private bool autoFade = true;
+    [SerializeField] private float displayDuration = 4f;
+    [SerializeField] private float fadeDuration = 0.5f;
+
     [Header("Testing")]
     [SerializeField] private bool showTestMessage = true;
 
@@ -33,36 +38,59 @@ public class NarratorUI : MonoBehaviour
         StopAllCoroutines();
 
         narratorBox.SetActive(true);
+        narratorText.alpha = 1f;
         narratorText.text = message;
 
+        StartCoroutine(DisplayMessage());
+    }
+
+    private IEnumerator DisplayMessage()
+    {
+        // Typewriter animation
         if (useTypewriter)
         {
-            StartCoroutine(TypeMessage());
+            narratorText.maxVisibleCharacters = 0;
+            narratorText.ForceMeshUpdate();
+
+            int totalCharacters = narratorText.textInfo.characterCount;
+
+            for (int i = 1; i <= totalCharacters; i++)
+            {
+                narratorText.maxVisibleCharacters = i;
+
+                yield return new WaitForSecondsRealtime(typingSpeed);
+            }
         }
         else
         {
             narratorText.maxVisibleCharacters = int.MaxValue;
         }
-    }
 
-    private IEnumerator TypeMessage()
-    {
-        narratorText.maxVisibleCharacters = 0;
-        narratorText.ForceMeshUpdate();
-
-        int totalCharacters = narratorText.textInfo.characterCount;
-
-        for (int i = 1; i <= totalCharacters; i++)
+        // Automatic fade out
+        if (autoFade)
         {
-            narratorText.maxVisibleCharacters = i;
+            yield return new WaitForSecondsRealtime(displayDuration);
 
-            yield return new WaitForSecondsRealtime(typingSpeed);
+            float elapsedTime = 0f;
+
+            while (elapsedTime < fadeDuration)
+            {
+                elapsedTime += Time.unscaledDeltaTime;
+
+                narratorText.alpha = Mathf.Lerp(
+                    1f, 0f, elapsedTime / fadeDuration
+                );
+
+                yield return null;
+            }
+
+            narratorText.alpha = 0f;
         }
     }
 
     public void HideMessage()
     {
         StopAllCoroutines();
-        narratorBox.SetActive(false);
+        narratorText.alpha = 0f;
     }
 }
