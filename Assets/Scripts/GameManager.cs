@@ -6,6 +6,7 @@ using UnityEngine.Events;
 
 public class GameManager : MonoBehaviour
 {
+    public GeminiNarratorClient narratorClient;
     [Serializable]
     public struct CheckpointEntry
     {
@@ -302,6 +303,15 @@ public class GameManager : MonoBehaviour
                 recentDeathPassPoints.RemoveAll(idx => idx == currentPassPointIndex);
                 lastSpotDeathCountInWindow = 0;
             }
+        }
+        Debug.Log($"[GameManager] Calling Narrator. Deaths={totalDeaths}, PassPoint={currentPassPointIndex}, Window={lastSpotDeathCountInWindow}");
+        if (narratorClient != null)
+        {
+            narratorClient.OnPlayerDied(totalDeaths, currentPassPointIndex, lastSpotDeathCountInWindow, "en");
+        }
+        else
+        {
+            Debug.LogWarning("[GameManager] narratorClient is NULL ¡X drag the Narrator object into the Inspector!");
         }
     }
 
