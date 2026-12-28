@@ -332,6 +332,8 @@ Tilemap:
     m_Data: {fileID: 11400000, guid: 4d2360692be4c104cb03a705ec2b4a58, type: 2}
   - m_RefCount: 1
     m_Data: {fileID: 11400000, guid: 4c32127ead8ba3743bc4d7e7c1015b1e, type: 2}
+  - m_RefCount: 0
+    m_Data: {fileID: 0}
   m_TileSpriteArray:
   - m_RefCount: 1
     m_Data: {fileID: 6333234943700428057, guid: 43020e5b658af13478a9f8f7128c956e, type: 3}
@@ -381,6 +383,8 @@ Tilemap:
     m_Data: {fileID: 1031920085, guid: 43020e5b658af13478a9f8f7128c956e, type: 3}
   - m_RefCount: 1
     m_Data: {fileID: -1417506615, guid: 43020e5b658af13478a9f8f7128c956e, type: 3}
+  - m_RefCount: 0
+    m_Data: {fileID: 0}
   m_TileMatrixArray:
   - m_RefCount: 24
     m_Data:
@@ -407,7 +411,7 @@ Tilemap:
   m_AnimationFrameRate: 1
   m_Color: {r: 1, g: 1, b: 1, a: 1}
   m_Origin: {x: -1, y: -3, z: 0}
-  m_Size: {x: 6, y: 4, z: 1}
+  m_Size: {x: 7, y: 4, z: 1}
   m_TileAnchor: {x: 0.5, y: 0.5, z: 0}
   m_TileOrientation: 0
   m_TileOrientationMatrix:
@@ -528,7 +532,7 @@ Grid:
   m_CellGap: {x: 0, y: 0, z: 0}
   m_CellLayout: 0
   m_CellSwizzle: 0
---- !u!114 &6511828902323928279
+--- !u!114 &4008836495103063333
 MonoBehaviour:
   m_ObjectHideFlags: 0
   m_CorrespondingSourceObject: {fileID: 0}

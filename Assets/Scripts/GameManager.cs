@@ -118,6 +118,7 @@ public class GameManager : MonoBehaviour
         if (!gameStarted && Input.anyKeyDown)
         {
             gameStarted = true;
+            if (narratorClient != null) narratorClient.WarmUpProxy();
             SetBackgroundScrolling(true);
         }
 
@@ -134,6 +135,11 @@ public class GameManager : MonoBehaviour
             gameEnded = true;
             SetBackgroundScrolling(false);
         }
+    }
+
+    public void SetScrollSpeedMultiplier(float multiplier)
+    {
+        scrollSpeed = Mathf.Clamp(scrollSpeed * multiplier, 1f, 15f);
     }
 
     public void ReachCheckpoint(int index)
