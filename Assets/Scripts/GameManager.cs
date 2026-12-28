@@ -7,12 +7,13 @@ using UnityEngine.Events;
 public class GameManager : MonoBehaviour
 {
     public GeminiNarratorClient narratorClient;
+
     [Serializable]
     public struct CheckpointEntry
     {
         public string label;
-        public Transform checkpointAnchor; // Used to align world X back to 0 on respawn
-        public Vector2 spawnOffset;        // Local offset relative to checkpointAnchor (0,0 for Checkpoint 0)
+        public Transform checkpointAnchor;
+        public Vector2 spawnOffset;
     }
 
     [Header("Level & Background Scrolling")]
@@ -23,13 +24,21 @@ public class GameManager : MonoBehaviour
 
     [Header("Player & Hazards")]
     [SerializeField] private GameObject player;
+    [Tooltip("Order: [0] Void/Bottom, [1] Left Wall, [2+] Spikes")]
     [SerializeField] private List<Collider2D> deathWalls = new List<Collider2D>();
+
+    [Header("Hurry-Up Trigger (Local X)")]
+    [SerializeField] private bool enableHurryUpCheck = true;
+    [SerializeField] private float hurryLocalXThreshold = -4f;
+    [SerializeField] private float hurryCooldownSeconds = 12f;
 
     [Header("Checkpoints (Index 0 = Level Start)")]
     [SerializeField] private List<CheckpointEntry> checkpoints = new List<CheckpointEntry>();
     [SerializeField] private int currentCheckpointIndex = 0;
 
-    [Header("Death Animation")]
+    [Header("Death Animation & Visuals")]
+    [Tooltip("Turn OFF once your Animator handles death visuals.")]
+    [SerializeField] private bool tintSpriteOnDeath = true;
     [SerializeField] private Color deathColor = Color.red;
     [SerializeField] private float freezeDuration = 0.75f;
     [SerializeField] private float jumpUpHeight = 1.6f;
@@ -38,35 +47,60 @@ public class GameManager : MonoBehaviour
     [SerializeField] private float outOfFrameY = -12f;
     [SerializeField] private float deathFallMaxDuration = 3f;
 
+    [Header("Optional Animator Hooks")]
+    [SerializeField] private Animator playerAnimator;
+    [SerializeField] private string speedParam = "Speed";
+    [SerializeField] private string groundedParam = "IsGrounded";
+    [SerializeField] private string deadParam = "IsDead";
+
     [Header("Death Metrics & Pass Points")]
+    [Tooltip("Parent objects whose direct children are named 1..N (mapped to indices 0..N-1). Includes moving platform parents.")]
+    [SerializeField] private List<Transform> passPointParents = new List<Transform>();
     [SerializeField] private List<Transform> passPoints = new List<Transform>();
     [Min(1)]
     [SerializeField] private int repeatedDeathThreshold = 5;
     [Min(1)]
-    [SerializeField] private int deathWindowSize = 8; // Sliding window: last N deaths to check
+    [SerializeField] private int deathWindowSize = 8;
     [SerializeField] private bool resetWindowAfterTrigger = true;
-    [SerializeField] private UnityEvent onRepeatedDeathsAtSameSpot; // Leave blank in Inspector for now
+    [SerializeField] private HashSet<int> clearedPassPoints = new HashSet<int>(); // Note: HashSet isn't shown in Inspector; keep for O(1) lookup
+    [Tooltip("How many clean passes at a pass point before a death there counts as an 'easy spot' slip.")]
+    [SerializeField] private int minClearsForEasySpot = 2;
+    [SerializeField] private UnityEvent onRepeatedDeathsAtSameSpot;
+    public float lastSectionMinTarget = 0f;
+    public float lastSectionMaxTarget = 0f;
+
+    [Header("Language")]
+    [SerializeField] private string language = "en";
 
     [Header("Info (Read-Only at Runtime)")]
     public bool gameStarted = false;
     public bool gameEnded = false;
     public bool isDead = false;
     public int totalDeaths = 0;
+    public int lastDeathWallIndex = -1;
     public int lastDeathPassPointIndex = -1;
     public int lastSpotDeathCountInWindow = 0;
+    public bool lastDeathWasEasySpot = false;
+    public float currentSectionElapsed = 0f;
+    public float lastSectionTime = 0f;
+    public float lastSectionTargetTime = 0f;
 
     private readonly List<int> recentDeathPassPoints = new List<int>();
+    public int lastDeathPassPointClearCount = 0;
+    private readonly Dictionary<int, int> passPointClearCounts = new Dictionary<int, int>();
+    private readonly List<float> sectionTimes = new List<float>();
+    private readonly Dictionary<DeathWallRelay2D, int> relayToWallIndex = new Dictionary<DeathWallRelay2D, int>();
+    private readonly List<DeathWallRelay2D> registeredRelays = new List<DeathWallRelay2D>();
+
     private int currentPassPointIndex = -1;
+    private float nextHurryAllowedTime = 0f;
 
     private Rigidbody2D playerRb;
     private Collider2D playerCollider;
     private SpriteRenderer playerSprite;
     private Color originalPlayerColor = Color.white;
     private float originalGravityScale = 1f;
-    private float cachedBackgroundScrollSpeed;
-    private bool hasCachedBackgroundSpeed;
-
-    private readonly List<DeathWallRelay2D> registeredRelays = new List<DeathWallRelay2D>();
+    private bool hasWarmedUp = false;
 
     private void Awake()
     {
@@ -75,60 +109,109 @@ public class GameManager : MonoBehaviour
             playerRb = player.GetComponent<Rigidbody2D>();
             playerCollider = player.GetComponent<Collider2D>();
             playerSprite = player.GetComponentInChildren<SpriteRenderer>();
+            if (playerAnimator == null) playerAnimator = player.GetComponentInChildren<Animator>();
 
-            if (playerSprite != null)
-            {
-                originalPlayerColor = playerSprite.color;
-            }
-            if (playerRb != null)
-            {
-                originalGravityScale = playerRb.gravityScale;
-            }
+            if (playerSprite != null) originalPlayerColor = playerSprite.color;
+            if (playerRb != null) originalGravityScale = playerRb.gravityScale;
         }
 
-        if (backgroundScroller != null)
-        {
-            cachedBackgroundScrollSpeed = scrollSpeed;
-            hasCachedBackgroundSpeed = true;
-        }
-
+        LoadPassPointsFromParents();
         RegisterDeathWalls();
         EnsureCheckpointZeroExists();
+    }
+
+    private void LoadPassPointsFromParents()
+    {
+        passPoints.Clear();
+
+        if (passPointParents == null || passPointParents.Count == 0)
+        {
+            Debug.LogWarning("[GameManager] passPointParents is empty; no pass points auto-loaded.");
+            return;
+        }
+
+        var entries = new List<(int number, Transform transform)>();
+
+        for (int p = 0; p < passPointParents.Count; p++)
+        {
+            Transform parent = passPointParents[p];
+            if (parent == null)
+            {
+                Debug.LogWarning($"[GameManager] passPointParents[{p}] is null; skipping.");
+                continue;
+            }
+
+            for (int c = 0; c < parent.childCount; c++)
+            {
+                Transform child = parent.GetChild(c);
+                if (!int.TryParse(child.name.Trim(), out int number) || number < 1)
+                {
+                    Debug.LogWarning($"[GameManager] PassPoint child '{child.name}' under '{parent.name}' is not a positive integer (1..N); skipping.");
+                    continue;
+                }
+
+                entries.Add((number, child));
+            }
+        }
+
+        if (entries.Count == 0)
+        {
+            Debug.LogWarning("[GameManager] No valid numbered pass points found under passPointParents.");
+            return;
+        }
+
+        entries.Sort((a, b) => a.number.CompareTo(b.number));
+
+        int maxNumber = entries[entries.Count - 1].number;
+        for (int i = 0; i < maxNumber; i++)
+        {
+            passPoints.Add(null);
+        }
+
+        for (int i = 0; i < entries.Count; i++)
+        {
+            int index = entries[i].number - 1;
+            if (passPoints[index] != null)
+            {
+                Debug.LogWarning($"[GameManager] Duplicate pass point number '{entries[i].number}' ({entries[i].transform.name}); overwriting previous entry.");
+            }
+            passPoints[index] = entries[i].transform;
+        }
+
+        Debug.Log($"[GameManager] Loaded {entries.Count} pass points across {passPointParents.Count} parent(s) (indices 0..{maxNumber - 1}).");
     }
 
     private void OnDestroy()
     {
         foreach (DeathWallRelay2D relay in registeredRelays)
         {
-            if (relay != null)
-            {
-                relay.OnPlayerHit -= HandlePlayerHitDeathWall;
-            }
+            if (relay != null) relay.OnPlayerHit -= HandlePlayerHitDeathWall;
         }
     }
 
     private void Update()
     {
-        if (isDead || gameEnded)
-        {
-            return;
-        }
+        if (isDead || gameEnded) return;
 
-        // Same start/resume rule as before: wait for input to start/resume scrolling
         if (!gameStarted && Input.anyKeyDown)
         {
             gameStarted = true;
-            if (narratorClient != null) narratorClient.WarmUpProxy();
+            if (!hasWarmedUp && narratorClient != null)
+            {
+                hasWarmedUp = true;
+                narratorClient.WarmUpProxy();
+            }
             SetBackgroundScrolling(true);
         }
 
-        if (levelParent == null || !gameStarted)
-        {
-            return;
-        }
+        if (levelParent == null || !gameStarted) return;
+
+        currentSectionElapsed += Time.deltaTime;
 
         float deltaMove = scrollSpeed * Time.deltaTime;
         levelParent.position += Vector3.left * deltaMove;
+
+        CheckHurryUpCondition();
 
         if (levelParent.position.x <= levelEnd)
         {
@@ -137,17 +220,55 @@ public class GameManager : MonoBehaviour
         }
     }
 
+    private void CheckHurryUpCondition()
+    {
+        if (!enableHurryUpCheck || player == null || narratorClient == null) return;
+        if (Time.unscaledTime < nextHurryAllowedTime) return;
+
+        float localX = player.transform.position.x;
+        if (localX <= hurryLocalXThreshold)
+        {
+            nextHurryAllowedTime = Time.unscaledTime + hurryCooldownSeconds;
+            narratorClient.OnPlayerTooSlow(localX, hurryLocalXThreshold, currentSectionElapsed, language);
+        }
+    }
+
     public void SetScrollSpeedMultiplier(float multiplier)
     {
         scrollSpeed = Mathf.Clamp(scrollSpeed * multiplier, 1f, 15f);
     }
 
-    public void ReachCheckpoint(int index)
+    public void ReachCheckpoint(int index, float minTargetTime = 0f, float maxTargetTime = 0f)
     {
         if (index < 0 || index >= checkpoints.Count) return;
+
+        // Index 0 is the level start spawn point, not a completed section checkpoint
+        if (index == 0)
+        {
+            currentSectionElapsed = 0f;
+            currentCheckpointIndex = 0;
+            if (narratorClient != null)
+            {
+                narratorClient.OnLevelStarted(language);
+            }
+            return;
+        }
+
+        float completedTime = currentSectionElapsed;
+        lastSectionTime = completedTime;
+        lastSectionMinTarget = minTargetTime;
+        lastSectionMaxTarget = maxTargetTime;
+        sectionTimes.Add(completedTime);
+        currentSectionElapsed = 0f;
+
         if (index > currentCheckpointIndex)
         {
             currentCheckpointIndex = index;
+        }
+
+        if (narratorClient != null)
+        {
+            narratorClient.OnCheckpointReached(index, completedTime, minTargetTime, maxTargetTime, language);
         }
     }
 
@@ -158,28 +279,28 @@ public class GameManager : MonoBehaviour
         if (idx >= 0)
         {
             currentPassPointIndex = idx;
+            clearedPassPoints.Add(idx);
+            passPointClearCounts[idx] = passPointClearCounts.TryGetValue(idx, out int c) ? c + 1 : 1;
         }
     }
 
-    public void TriggerDeath()
+    public void TriggerDeath(int wallIndex = -1)
     {
         if (isDead || player == null) return;
-        StartCoroutine(DeathAndRespawnRoutine());
+        lastDeathWallIndex = wallIndex;
+        StartCoroutine(DeathAndRespawnRoutine(wallIndex));
     }
 
-    private IEnumerator DeathAndRespawnRoutine()
+    private IEnumerator DeathAndRespawnRoutine(int wallIndex)
     {
         isDead = true;
         gameStarted = false;
         SetBackgroundScrolling(false);
+        SetAnimatorDead(true);
 
-        RecordDeathMetric();
+        RecordDeathMetric(wallIndex);
 
-        // 1. Turn red & freeze physics
-        if (playerSprite != null)
-        {
-            playerSprite.color = deathColor;
-        }
+        if (tintSpriteOnDeath && playerSprite != null) playerSprite.color = deathColor;
 
         if (playerRb != null)
         {
@@ -188,14 +309,10 @@ public class GameManager : MonoBehaviour
             playerRb.simulated = false;
         }
 
-        if (playerCollider != null)
-        {
-            playerCollider.enabled = false;
-        }
+        if (playerCollider != null) playerCollider.enabled = false;
 
         yield return new WaitForSeconds(freezeDuration);
 
-        // 2. Jump up & rotate 180 degrees
         Vector3 startPos = player.transform.position;
         Quaternion startRot = player.transform.rotation;
         Quaternion endRot = startRot * Quaternion.Euler(0f, 0f, 180f);
@@ -206,17 +323,11 @@ public class GameManager : MonoBehaviour
             elapsed += Time.deltaTime;
             float t = Mathf.Clamp01(elapsed / jumpUpDuration);
             float easeOut = 1f - Mathf.Pow(1f - t, 2f);
-
-            player.transform.position = Vector3.Lerp(
-                startPos,
-                startPos + Vector3.up * jumpUpHeight,
-                easeOut
-            );
+            player.transform.position = Vector3.Lerp(startPos, startPos + Vector3.up * jumpUpHeight, easeOut);
             player.transform.rotation = Quaternion.Slerp(startRot, endRot, easeOut);
             yield return null;
         }
 
-        // 3. Fall past any objects until out of frame
         float fallSpeed = 0f;
         float fallElapsed = 0f;
         float gravity = Physics2D.gravity.y * fallGravityScale;
@@ -229,7 +340,6 @@ public class GameManager : MonoBehaviour
             yield return null;
         }
 
-        // 4. Teleport level so active checkpoint's world X returns to 0
         CheckpointEntry activeCp = GetActiveCheckpoint();
         if (levelParent != null && activeCp.checkpointAnchor != null)
         {
@@ -237,7 +347,6 @@ public class GameManager : MonoBehaviour
             levelParent.position += new Vector3(deltaX, 0f, 0f);
         }
 
-        // 5. Respawn player at checkpoint spawn vector & restore state
         Vector3 respawnPos = activeCp.checkpointAnchor != null
             ? activeCp.checkpointAnchor.position + (Vector3)activeCp.spawnOffset
             : (Vector3)activeCp.spawnOffset;
@@ -245,15 +354,8 @@ public class GameManager : MonoBehaviour
         player.transform.position = respawnPos;
         player.transform.rotation = Quaternion.identity;
 
-        if (playerSprite != null)
-        {
-            playerSprite.color = originalPlayerColor;
-        }
-
-        if (playerCollider != null)
-        {
-            playerCollider.enabled = true;
-        }
+        if (playerSprite != null) playerSprite.color = originalPlayerColor;
+        if (playerCollider != null) playerCollider.enabled = true;
 
         if (playerRb != null)
         {
@@ -263,71 +365,94 @@ public class GameManager : MonoBehaviour
             playerRb.angularVelocity = 0f;
         }
 
+        SetAnimatorDead(false);
         isDead = false;
-        // Scrolling remains paused until Input.anyKeyDown in Update()
     }
 
-    private void RecordDeathMetric()
+    private void RecordDeathMetric(int wallIndex)
     {
         totalDeaths++;
         lastDeathPassPointIndex = currentPassPointIndex;
 
-        // Enforce window size >= threshold so the trigger is always reachable
-        int effectiveWindowSize = Mathf.Max(deathWindowSize, repeatedDeathThreshold);
+        int clearsAtSpot = 0;
+        bool hasClearedBefore = false;
 
+        if (currentPassPointIndex >= 0)
+        {
+            hasClearedBefore = clearedPassPoints.Contains(currentPassPointIndex);
+            passPointClearCounts.TryGetValue(currentPassPointIndex, out clearsAtSpot);
+        }
+
+        lastDeathPassPointClearCount = clearsAtSpot;
+        lastDeathWasEasySpot = hasClearedBefore && clearsAtSpot >= minClearsForEasySpot;
+
+        int effectiveWindowSize = Mathf.Max(deathWindowSize, repeatedDeathThreshold);
         recentDeathPassPoints.Add(currentPassPointIndex);
         while (recentDeathPassPoints.Count > effectiveWindowSize)
         {
             recentDeathPassPoints.RemoveAt(0);
         }
 
-        if (currentPassPointIndex < 0)
-        {
-            lastSpotDeathCountInWindow = 0;
-            return;
-        }
-
-        // Count how many times the current pass point appears in the recent window
         int count = 0;
-        for (int i = 0; i < recentDeathPassPoints.Count; i++)
+        if (currentPassPointIndex >= 0)
         {
-            if (recentDeathPassPoints[i] == currentPassPointIndex)
+            for (int i = 0; i < recentDeathPassPoints.Count; i++)
             {
-                count++;
+                if (recentDeathPassPoints[i] == currentPassPointIndex) count++;
             }
         }
-
         lastSpotDeathCountInWindow = count;
 
         if (count >= repeatedDeathThreshold)
         {
             onRepeatedDeathsAtSameSpot?.Invoke();
-
             if (resetWindowAfterTrigger)
             {
-                // Remove only this spot's entries so other spots keep their history
                 recentDeathPassPoints.RemoveAll(idx => idx == currentPassPointIndex);
                 lastSpotDeathCountInWindow = 0;
             }
         }
-        Debug.Log($"[GameManager] Calling Narrator. Deaths={totalDeaths}, PassPoint={currentPassPointIndex}, Window={lastSpotDeathCountInWindow}");
+
+        Debug.Log(
+            $"[GameManager] Death #{totalDeaths} | wall={wallIndex} | spot={currentPassPointIndex} | " +
+            $"clearedBefore={hasClearedBefore} | clears={clearsAtSpot}/{minClearsForEasySpot} | easySpot={lastDeathWasEasySpot}"
+        );
+
         if (narratorClient != null)
         {
-            narratorClient.OnPlayerDied(totalDeaths, currentPassPointIndex, lastSpotDeathCountInWindow, "en");
+            narratorClient.OnPlayerDied(
+                totalDeaths,
+                currentPassPointIndex,
+                lastSpotDeathCountInWindow,
+                wallIndex,
+                lastDeathWasEasySpot,
+                currentSectionElapsed,
+                language
+            );
         }
         else
         {
-            Debug.LogWarning("[GameManager] narratorClient is NULL ¡X drag the Narrator object into the Inspector!");
+            Debug.LogWarning("[GameManager] narratorClient is NULL.");
         }
+    }
+
+    private void SetAnimatorDead(bool dead)
+    {
+        if (playerAnimator == null || string.IsNullOrEmpty(deadParam)) return;
+        playerAnimator.SetBool(deadParam, dead);
+    }
+
+    public void SetAnimatorMovement(float speed, bool isGrounded)
+    {
+        if (playerAnimator == null) return;
+        if (!string.IsNullOrEmpty(speedParam)) playerAnimator.SetFloat(speedParam, speed);
+        if (!string.IsNullOrEmpty(groundedParam)) playerAnimator.SetBool(groundedParam, isGrounded);
     }
 
     private CheckpointEntry GetActiveCheckpoint()
     {
         if (checkpoints.Count == 0)
-        {
             return new CheckpointEntry { label = "Checkpoint 0", checkpointAnchor = null, spawnOffset = Vector2.zero };
-        }
-
         int clamped = Mathf.Clamp(currentCheckpointIndex, 0, checkpoints.Count - 1);
         return checkpoints[clamped];
     }
@@ -347,37 +472,33 @@ public class GameManager : MonoBehaviour
 
     private void SetBackgroundScrolling(bool active)
     {
-        if (backgroundScroller == null) return;
-        if (!hasCachedBackgroundSpeed)
-        {
-            cachedBackgroundScrollSpeed = scrollSpeed;
-            hasCachedBackgroundSpeed = true;
-        }
-
-        backgroundScroller.enabled = active;
+        if (backgroundScroller != null) backgroundScroller.enabled = active;
     }
 
     private void RegisterDeathWalls()
     {
-        foreach (Collider2D wall in deathWalls)
+        relayToWallIndex.Clear();
+        registeredRelays.Clear();
+
+        for (int i = 0; i < deathWalls.Count; i++)
         {
+            Collider2D wall = deathWalls[i];
             if (wall == null) continue;
             DeathWallRelay2D relay = wall.GetComponent<DeathWallRelay2D>();
-            if (relay == null)
-            {
-                relay = wall.gameObject.AddComponent<DeathWallRelay2D>();
-            }
+            if (relay == null) relay = wall.gameObject.AddComponent<DeathWallRelay2D>();
+            relayToWallIndex[relay] = i;
             relay.OnPlayerHit += HandlePlayerHitDeathWall;
             registeredRelays.Add(relay);
         }
     }
 
-    private void HandlePlayerHitDeathWall(Collider2D other)
+    private void HandlePlayerHitDeathWall(DeathWallRelay2D relay, Collider2D other)
     {
         if (player == null || isDead) return;
         if (other.gameObject == player || other.transform.IsChildOf(player.transform))
         {
-            TriggerDeath();
+            int wallIndex = (relay != null && relayToWallIndex.TryGetValue(relay, out int idx)) ? idx : -1;
+            TriggerDeath(wallIndex);
         }
     }
 
@@ -385,5 +506,18 @@ public class GameManager : MonoBehaviour
     {
         Gizmos.color = Color.yellow;
         Gizmos.DrawLine(new Vector3(levelEnd, -100f, 0f), new Vector3(levelEnd, 100f, 0f));
+
+        if (enableHurryUpCheck)
+        {
+            float xPos = hurryLocalXThreshold;
+            if (player != null && player.transform.parent != null)
+            {
+                Vector3 parentPoint = player.transform.parent.TransformPoint(new Vector3(hurryLocalXThreshold, 0f, 0f));
+                xPos = parentPoint.x;
+            }
+
+            Gizmos.color = new Color(1f, 0.3f, 0.1f, 0.9f);
+            Gizmos.DrawLine(new Vector3(xPos, -100f, 0f), new Vector3(xPos, 100f, 0f));
+        }
     }
 }

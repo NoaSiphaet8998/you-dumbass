@@ -3,6 +3,8 @@ using UnityEngine;
 [RequireComponent(typeof(Rigidbody2D))]
 public class PlayerPlatformerController : MonoBehaviour
 {
+    public GameManager gameManager;
+
     [Header("跑動設定")]
     [SerializeField] private float moveSpeed = 8f;
     [SerializeField] private float acceleration = 60f;
@@ -65,6 +67,8 @@ public class PlayerPlatformerController : MonoBehaviour
             coyoteTimerCounter = coyoteTime;
         else
             coyoteTimerCounter -= Time.deltaTime;
+
+        gameManager.SetAnimatorMovement(Mathf.Abs(rb.linearVelocity.x), isGrounded);
 
         // 2. Wall check (in facing direction)
         isTouchingWall = wallCheck != null &&
