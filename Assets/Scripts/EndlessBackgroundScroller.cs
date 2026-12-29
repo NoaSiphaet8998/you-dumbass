@@ -11,6 +11,12 @@ public class EndlessBackgroundScroller : MonoBehaviour
     [SerializeField] private float segmentWidth = 20f;
     [SerializeField] private float centerX = 0f;
 
+    public float CenterX => centerX;
+
+    public void ShiftCenterX(float deltaX)
+    {
+        centerX += deltaX;
+    }
     private void Update()
     {
         if (leftBackground == null || rightBackground == null)

@@ -35,6 +35,9 @@ public class GameManager : MonoBehaviour
     [Header("Checkpoints (Index 0 = Level Start)")]
     [SerializeField] private List<CheckpointEntry> checkpoints = new List<CheckpointEntry>();
     [SerializeField] private int currentCheckpointIndex = 0;
+    [Tooltip("Set to the last checkpoint index to trigger seamless next-level loading. -1 disables.")]
+    [SerializeField] private int finalCheckpointIndex = -1;
+    [SerializeField] private LevelChainController levelChainController;
 
     [Header("Death Animation & Visuals")]
     [Tooltip("Turn OFF once your Animator handles death visuals.")]
@@ -101,6 +104,7 @@ public class GameManager : MonoBehaviour
     private Color originalPlayerColor = Color.white;
     private float originalGravityScale = 1f;
     private bool hasWarmedUp = false;
+    private int totalEasySpotDeaths = 0;
 
     private void Awake()
     {
@@ -113,6 +117,14 @@ public class GameManager : MonoBehaviour
 
             if (playerSprite != null) originalPlayerColor = playerSprite.color;
             if (playerRb != null) originalGravityScale = playerRb.gravityScale;
+        }
+        if (levelChainController == null)
+        {
+            levelChainController = FindFirstObjectByType<LevelChainController>();
+        }
+        if (narratorClient == null)
+        {
+            narratorClient = FindFirstObjectByType<GeminiNarratorClient>();
         }
 
         LoadPassPointsFromParents();
@@ -261,6 +273,32 @@ public class GameManager : MonoBehaviour
         sectionTimes.Add(completedTime);
         currentSectionElapsed = 0f;
 
+        Debug.Log($"[GameManager] ReachCheckpoint index={index}, checkpoints.Count={checkpoints.Count}, final={finalCheckpointIndex}, chain={levelChainController != null}");
+
+        if (finalCheckpointIndex >= 0 && index >= finalCheckpointIndex)
+        {
+            gameEnded = true;
+            SetBackgroundScrolling(false);
+
+            if (levelChainController == null)
+            {
+                levelChainController = FindFirstObjectByType<LevelChainController>();
+            }
+
+            if (levelChainController != null)
+            {
+                int easySpotDeaths = lastDeathWasEasySpot ? 1 : 0; // Or track a cumulative easySpotDeaths counter on GameManager
+                levelChainController.LoadNextLevelFromPerformance(
+                    totalDeaths,
+                    totalEasySpotDeaths,
+                    completedTime,
+                    minTargetTime,
+                    maxTargetTime,
+                    gameObject.scene
+                );
+            }
+            return;
+        }
         if (index > currentCheckpointIndex)
         {
             currentCheckpointIndex = index;
@@ -385,6 +423,10 @@ public class GameManager : MonoBehaviour
 
         lastDeathPassPointClearCount = clearsAtSpot;
         lastDeathWasEasySpot = hasClearedBefore && clearsAtSpot >= minClearsForEasySpot;
+        if (lastDeathWasEasySpot)
+        {
+            totalEasySpotDeaths++;
+        }
 
         int effectiveWindowSize = Mathf.Max(deathWindowSize, repeatedDeathThreshold);
         recentDeathPassPoints.Add(currentPassPointIndex);

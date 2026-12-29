@@ -3,70 +3,100 @@ using UnityEngine;
 
 public class PerformanceScoreCalculator : MonoBehaviour
 {
-    public event Action<float, string> OnScoreEvaluated;
-
-    [Header("基準與權重設定")]
-    [SerializeField] private float baseScore = 1000f;
-    [SerializeField] private float minScore = 0f;
-    [SerializeField] private float maxScore = 1500f;
-
-    [Header("扣分與時間懲罰參數")]
-    [SerializeField] private float penaltyPerDeath = 150f;
-    [SerializeField] private float penaltyPerDamage = 35f;
-    [SerializeField] private float targetSectionTime = 30f; // 該段落/關卡的理想時間（秒）
-    [SerializeField] private float penaltyPerExtraSecond = 5f; // 超過理想時間每秒扣幾分
-
-    public int Deaths { get; private set; }
-    public float DamageTaken { get; private set; }
-    public float CurrentScore { get; private set; }
-    public float SectionElapsedTime => Time.time - sectionStartTime;
-
-    private float sectionStartTime;
-
-    private void Awake()
+    public enum DifficultyTier
     {
-        CurrentScore = baseScore;
-        sectionStartTime = Time.time;
+        Easy = 0,
+        Normal = 1,
+        Hard = 2
     }
 
-    public void RecordDeath()
+    public event Action<float, DifficultyTier, int> OnDifficultyEvaluated;
+
+    [Header("Score Baseline & Thresholds")]
+    [SerializeField] private float baseScore = 100f;
+    [SerializeField] private float minScore = 0f;
+    [SerializeField] private float maxScore = 200f;
+    [Tooltip("Score at or above this raises difficulty by 1 tier.")]
+    [SerializeField] private float raiseDifficultyThreshold = 110f;
+    [Tooltip("Score at or below this lowers difficulty by 1 tier.")]
+    [SerializeField] private float lowerDifficultyThreshold = 65f;
+
+    [Header("Metric Weights")]
+    [SerializeField] private float penaltyPerDeath = 20f;
+    [SerializeField] private float penaltyPerEasySpotDeath = 8f;
+    [SerializeField] private float penaltyPerDamage = 5f;
+    [SerializeField] private float bonusPerSecondUnderMin = 2f;
+    [SerializeField] private float maxSpeedBonus = 15f;
+    [SerializeField] private float penaltyPerSecondOverMax = 2.5f;
+    [SerializeField] private float maxSpeedPenalty = 25f;
+
+    [Header("Current State (Read-Only at Runtime)")]
+    public DifficultyTier currentDifficulty = DifficultyTier.Normal;
+    public float lastScore = 100f;
+    public int deathsThisRun = 0;
+    public int easySpotDeathsThisRun = 0;
+    public float damageThisRun = 0f;
+
+    public void RecordDeath(bool wasEasySpot = false)
     {
-        Deaths++;
+        deathsThisRun++;
+        if (wasEasySpot) easySpotDeathsThisRun++;
     }
 
     public void RecordDamage(float amount)
     {
-        if (amount <= 0f) return;
-        DamageTaken += amount;
+        if (amount > 0f) damageThisRun += amount;
     }
 
-    // 在 Checkpoint 或 Section Trigger 呼叫此方法來結算並更新分數
-    public float EvaluateAtCheckpoint(string checkpointLabel, float customTargetTime = -1f)
+    /// <summary>
+    /// Evaluates player performance at a checkpoint or end-of-level and returns the next difficulty tier.
+    /// If sectionTime is inside [minTargetTime, maxTargetTime], speed adjustment is 0.
+    /// </summary>
+    public DifficultyTier EvaluateAndAdjustDifficulty(
+        int deaths,
+        int easySpotDeaths,
+        float sectionTime,
+        float minTargetTime,
+        float maxTargetTime,
+        float damageTaken = -1f)
     {
-        float elapsed = Time.time - sectionStartTime;
-        float targetTime = (customTargetTime > 0f) ? customTargetTime : targetSectionTime;
-        float overtime = Mathf.Max(0f, elapsed - targetTime);
+        deathsThisRun = Mathf.Max(0, deaths);
+        easySpotDeathsThisRun = Mathf.Max(0, easySpotDeaths);
+        if (damageTaken >= 0f) damageThisRun = damageTaken;
 
-        float rawScore = baseScore
-            - (Deaths * penaltyPerDeath)
-            - (DamageTaken * penaltyPerDamage)
-            - (overtime * penaltyPerExtraSecond);
+        float score = baseScore;
+        score -= deathsThisRun * penaltyPerDeath;
+        score -= easySpotDeathsThisRun * penaltyPerEasySpotDeath;
+        score -= damageThisRun * penaltyPerDamage;
 
-        CurrentScore = Mathf.Clamp(rawScore, minScore, maxScore);
+        if (minTargetTime > 0f && sectionTime < minTargetTime)
+        {
+            float bonus = Mathf.Min(maxSpeedBonus, (minTargetTime - sectionTime) * bonusPerSecondUnderMin);
+            score += bonus;
+        }
+        else if (maxTargetTime > 0f && sectionTime > maxTargetTime)
+        {
+            float penalty = Mathf.Min(maxSpeedPenalty, (sectionTime - maxTargetTime) * penaltyPerSecondOverMax);
+            score -= penalty;
+        }
 
-        // 重置段落計時起點，準備計算下一段
-        sectionStartTime = Time.time;
+        lastScore = Mathf.Clamp(score, minScore, maxScore);
 
-        OnScoreEvaluated?.Invoke(CurrentScore, checkpointLabel);
-        Debug.Log($"[{checkpointLabel}] 分數更新: {CurrentScore:F1} | 耗時: {elapsed:F1}s | 死亡: {Deaths} | 受傷: {DamageTaken:F1}");
-        return CurrentScore;
+        int nextTier = (int)currentDifficulty;
+        if (lastScore >= raiseDifficultyThreshold) nextTier++;
+        else if (lastScore <= lowerDifficultyThreshold) nextTier--;
+
+        currentDifficulty = (DifficultyTier)Mathf.Clamp(nextTier, (int)DifficultyTier.Easy, (int)DifficultyTier.Hard);
+
+        OnDifficultyEvaluated?.Invoke(lastScore, currentDifficulty, (int)currentDifficulty);
+        Debug.Log($"[ScoreCalc] score={lastScore:F1} | deaths={deathsThisRun} (easy={easySpotDeathsThisRun}) | nextDifficulty={currentDifficulty}");
+        return currentDifficulty;
     }
 
-    public void ResetAllMetrics()
+    public void ResetRunMetrics()
     {
-        Deaths = 0;
-        DamageTaken = 0f;
-        CurrentScore = baseScore;
-        sectionStartTime = Time.time;
+        deathsThisRun = 0;
+        easySpotDeathsThisRun = 0;
+        damageThisRun = 0f;
     }
 }
